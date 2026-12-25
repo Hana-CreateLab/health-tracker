@@ -1,6 +1,6 @@
 import {key,date,add,month,last,range,holiday,grid,fresh,empty,pour,grams,sum,cycle,stats,validate,restore,csv,records} from './core.mjs'
 import {openDB,transaction} from './db.mjs'
-const APP_VERSION='1.0'
+const APP_VERSION='1.1'
 import {drinkName,drinkTone,upgradeDrinks,weightSeries,weightTicks} from './core.mjs'
 const $=q=>document.querySelector(q),main=$('main'),nav=$('nav')
 let db,state,s,today=key(),day=today,page=0,panel=-1,span=1,busy=false,actions=[],edit=''
@@ -48,15 +48,34 @@ async function run(fn){
  try{await fn()}catch(e){$('#error').textContent='処理できませんでした。'+e.message}
  finally{busy=false;status();rollover()}
 }
+// Route horizontal swipes through the existing month buttons and date guards.
+let swipe
+main.addEventListener('touchstart',e=>{
+ swipe=null
+ if(busy||e.touches.length!==1||!e.target.closest('.grid'))return
+ const {clientX:x,clientY:y}=e.touches[0]
+ if(x>20&&x<innerWidth-20)swipe={x,y}
+},{passive:true})
+main.addEventListener('touchcancel',()=>{swipe=null})
+main.addEventListener('touchend',e=>{
+ const start=swipe
+ swipe=null
+ if(!start||busy||e.touches.length||!e.cancelable)return
+ const t=e.changedTouches[0],dx=t.clientX-start.x,dy=t.clientY-start.y
+ if(Math.abs(dx)<50||Math.abs(dx)<1.6*Math.abs(dy))return
+ e.preventDefault()
+ main.querySelector(dx<0?'button[aria-label="翌月"]':'button[aria-label="前月"]')?.click()
+},{passive:false})
 document.onclick=e=>{
  const b=e.target.closest('button')
- if(!b||busy)return
+ if(!b||busy||!b.hasAttribute('data-i'))return
  if(rollover()){
   $('#error').textContent='日付が変わりました。選択日を確認してもう一度操作してください。'
   return
  }
  rememberSettings()
- if(pendingDay&&!b.closest('#panel')){
+ // Any navigation outside the active panel replaces its unsaved controls.
+ if(!b.closest('#panel')&&(pendingDay||[...main.querySelectorAll('#panel input')].some(modified))){
   if(!confirm('入力中の内容を破棄して移動しますか？'))return
   pendingDay=false
  }
@@ -70,7 +89,10 @@ async function save(change,after){
  try{state=await transaction(db,{...state,data})}
  catch(e){throw Error('未保存です。'+e.message)}
  pendingDay=false
+ const closePanel=page===0&&panel>=0
+ if(closePanel)panel=-1
  s=state.data;after?.();render()
+ if(closePanel)scrollTo(0,0)
 }
 const update=fn=>save(x=>fn(x.days[day]??=empty()))
 function go(k){day=k;panel=-1;render()}
@@ -82,7 +104,8 @@ function calendar(){
  let {starts,next}=cycle(s,today)
  const selected=s.days[day]||empty()
  const recorded=[selected.weight!=null,selected.moves.length,selected.cups.length||selected.dry,day in s.periods||starts.some(k=>k<day&&s.periods[k]>=day)]
- let cells=grid(day).map(k=>{
+ const dates=grid(day)
+ let cells=dates.map(k=>{
   let d=s.days[k]||empty(),w=date(k).getDay(),g=sum(d.cups.map(grams))
   let a=starts.findLast(x=>x<=k),end=s.periods[a]
   let real=a&&(a===k||end>=k),est=a&&!end&&k<=add(a,s.length-1)
@@ -132,10 +155,10 @@ function inputPanel(d){
  }
  let {starts,next}=cycle(s,today),a=starts.findLast(k=>k<=day),end=s.periods[a]
  return '<h2>生理の記録</h2><p>直近の開始日　'+(a??'—')+'<br>終了日　'+(end??(a?'未入力（推定 '+add(a,s.length-1)+' まで）':'—'))+'<br>次回開始予測　'+(next??'—')+'</p>'+
- btn(day===a?'開始記録を削除':'この日から開始',()=>save(x=>{
-  if(day===a){if(!confirm('この開始日と対応する終了日を削除しますか？'))return;delete x.periods[day]}
-  else x.periods[day]=null
- }),'primary wide')+(a?btn(end===day?'終了記録を解除':'この日を終了日に設定',()=>save(x=>x.periods[a]=end===day?null:day),'wide'):'')
+ btn(day===a?'開始記録を削除':'この日から開始',()=>{
+  if(day===a&&!confirm('この開始日と対応する終了日を削除しますか？'))return
+  return save(x=>{if(day===a)delete x.periods[day];else x.periods[day]=null})
+ },'primary wide')+(a?btn(end===day?'終了記録を解除':'この日を終了日に設定',()=>save(x=>x.periods[a]=end===day?null:day),'wide'):'')
 }
 function editor(group,x,once=false){
  let drink=group==='drinks'
@@ -171,13 +194,32 @@ async function download(json){
  document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(link.href),60000)
  if(json)render()
 }
+function restorePrompt(exportedAt){
+ const d=new Date(exportedAt)
+ const stamp=Number.isFinite(d.getTime())?title(key(d))+d.getDate()+'日 '+String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0'):'不明'
+ const dialog=document.createElement('dialog')
+ dialog.setAttribute('aria-labelledby','restore-title')
+ dialog.innerHTML='<form method="dialog"><h2 id="restore-title">バックアップから復元しますか？</h2>'+
+  '<p>バックアップ作成日時<br><strong>'+stamp+'</strong></p>'+
+  '<p>現在の記録と設定は、バックアップの内容に置き換わります。この操作は元に戻せません。</p>'+
+  '<div class="row"><button value="cancel" autofocus>キャンセル</button><button class="primary" value="restore">OK</button></div></form>'
+ document.body.append(dialog)
+ return new Promise(resolve=>{
+  dialog.onclose=()=>{dialog.remove();resolve(dialog.returnValue==='restore')}
+  dialog.showModal()
+ })
+}
 function settings(){
  const backup='<p>最終バックアップ出力日時　'+(state.backup?new Date(state.backup).toLocaleString('ja-JP'):'なし')+'<br>端末保存は永久保証されません。ファイル保存・PC転送の成功は別途確認してください。</p>'+
  row(btn('バックアップ保存',()=>download(true),'primary'),btn('CSV出力（Excel用）',()=>download(false)))+
  '<label>バックアップファイル<input type="file" id="file" accept=".json"></label>'+btn('データを復元',async()=>{
   let f=$('#file').files[0];if(!f)throw Error('バックアップファイルを選択してください')
-  let data=upgradeDrinks(restore(await f.text()))
-  if(confirm((drafts.size?'未保存の設定も破棄されます。':'')+Object.keys(data.days).length+'日分、開始記録'+Object.keys(data.periods).length+'件で全記録・設定を上書きしますか？'))await save(y=>Object.assign(y,data),()=>{drafts.clear();edit='';page=0;day=key()})
+  const raw=await f.text(),data=upgradeDrinks(restore(raw))
+  if(drafts.size&&!confirm('未保存の設定を破棄して復元に進みますか？'))return
+  if(!await restorePrompt(JSON.parse(raw).exportedAt))return
+  await save(y=>Object.assign(y,data),()=>{drafts.clear();edit='';page=0;day=today=key()})
+  scrollTo(0,0)
+  alert('バックアップの復元が完了しました。')
  },'wide')
  const period=row(field('生理の推定日数（1〜31）','len',s.length),btn('保存',()=>save(y=>y.length=val('len'),()=>clearDraft('len'))))
  const group=(label,tone,body)=>card(fold('<span class="'+tone+'">'+label+'</span>',body))

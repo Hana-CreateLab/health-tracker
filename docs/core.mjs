@@ -11,8 +11,8 @@ const holidays={
 }
 export const holiday=k=>holidays[k.slice(0,4)]?.split(' ').includes(k.slice(5).replace('-',''))
 export function grid(k){
- const a=month(k),b=last(k)
- return range(add(a,-date(a).getDay()),add(b,6-date(b).getDay()))
+ const first=month(k),start=add(first,-date(first).getDay())
+ return range(start,add(start,41))
 }
 export const fresh=()=>({
  days:{},periods:{},length:6,

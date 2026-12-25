@@ -1,5 +1,5 @@
 const prefix='hibi-'+self.registration.scope+'-'
-const cacheName=prefix+'34'
+const cacheName=prefix+'38'
 const files=['./','index.html','style.css','app.mjs','db.mjs','core.mjs','manifest.webmanifest','icon.png','small.png','touch.png']
 self.oninstall=e=>e.waitUntil(caches.open(cacheName).then(c=>c.addAll(files.map(f=>new Request(new URL(f,self.location.href),{cache:'reload'})))))
 self.onactivate=e=>e.waitUntil((async()=>{
